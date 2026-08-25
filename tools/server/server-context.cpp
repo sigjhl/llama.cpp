@@ -3790,12 +3790,29 @@ private:
 
             GGML_ASSERT(n_draft > 0);
 
+            // per-position token probabilities from the verification pass, captured while the
+            // target logits for each draft position are still available
+            std::vector<completion_token_output> spec_probs;
+
             // verify and try to accept the draft
             {
                 common_sampler_ptr smpl_save(common_sampler_clone(slot.smpl.get()));
 
                 GGML_ASSERT(slot.spec_i_batch.size() == n_draft + 1);
-                auto accepted = common_sampler_sample_and_accept_n(slot.smpl.get(), slot.ctx_tgt, slot.spec_i_batch, slot.spec_draft);
+
+                common_sampler_accept_cb cb_accept = nullptr;
+                if (slot.task->params.sampling.n_probs > 0) {
+                    const auto & idxs = slot.spec_i_batch;
+                    cb_accept = [&](size_t i, llama_token id) {
+                        completion_token_output out;
+                        out.tok  = id;
+                        out.prob = 1.0f;
+                        populate_token_probs(slot, out, slot.task->params.post_sampling_probs, params_base.special, idxs[i]);
+                        spec_probs.push_back(std::move(out));
+                    };
+                }
+
+                auto accepted = common_sampler_sample_and_accept_n(slot.smpl.get(), slot.ctx_tgt, slot.spec_i_batch, slot.spec_draft, false, cb_accept);
                 slot.spec_i_batch.clear();
 
                 GGML_ASSERT(accepted.size() >= 1);
@@ -3881,9 +3898,13 @@ private:
 
                 result.tok          = ids[i];
                 result.text_to_send = common_token_to_piece(slot.ctx_tgt, result.tok, accept_special_token(slot, result.tok));
-                result.prob         = 1.0f; // set later
+                result.prob         = 1.0f;
 
-                // TODO: set result.probs
+                if (i < spec_probs.size()) {
+                    GGML_ASSERT(spec_probs[i].tok == result.tok);
+                    result.prob  = spec_probs[i].prob;
+                    result.probs = std::move(spec_probs[i].probs);
+                }
 
                 slot.stats.n_gen += 1;
 
