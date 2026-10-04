@@ -2051,13 +2051,16 @@ struct common_speculative_impl_ngram_cache : public common_speculative_impl {
         size_t cache_size = 0; // number of tokens in n-gram cache
 
         common_ngram_cache ngram_cache_context;
-        common_ngram_cache ngram_cache_dynamic;
     };
 
     std::vector<seq_info> sinfos;
 
     // read-only, shared by all sequences
     std::shared_ptr<const common_ngram_cache_static> ngram_cache_static;
+
+    // loaded once and shared by all sequences: drafting only looks it up and it is never saved,
+    // so a per-sequence copy only multiplied its memory by the number of slots
+    std::shared_ptr<common_ngram_cache> ngram_cache_dynamic = std::make_shared<common_ngram_cache>();
 
     common_speculative_impl_ngram_cache(
             const common_params_speculative & params,
@@ -2092,11 +2095,7 @@ struct common_speculative_impl_ngram_cache : public common_speculative_impl {
 
         if (!path_dynamic.empty()) {
             try {
-                auto ngram_cache_dynamic = common_ngram_cache_load(path_dynamic);
-
-                for (auto & sinfo : sinfos) {
-                    sinfo.ngram_cache_dynamic = ngram_cache_dynamic;
-                }
+                ngram_cache_dynamic = std::make_shared<common_ngram_cache>(common_ngram_cache_load(path_dynamic));
             } catch (...) {
                 SPC_ERR("failed to open dynamic lookup cache: %s", path_dynamic.c_str());
                 GGML_ABORT("Couldn't read dynamic lookup cache");
@@ -2104,8 +2103,12 @@ struct common_speculative_impl_ngram_cache : public common_speculative_impl {
         }
     }
 
-    void begin(llama_seq_id /*seq_id*/, const llama_tokens & /*prompt*/) override {
-        // noop
+    void begin(llama_seq_id seq_id, const llama_tokens & /*prompt*/) override {
+        // a new request: forget the previous request's context n-grams; otherwise a prompt
+        // shorter than the last one was never hashed (cache_size already past its end)
+        auto & sinfo = sinfos[seq_id];
+        sinfo.ngram_cache_context.clear();
+        sinfo.cache_size = 0;
     }
 
     void draft_one(
@@ -2144,7 +2147,7 @@ struct common_speculative_impl_ngram_cache : public common_speculative_impl {
         common_ngram_cache_draft(
                 inp, result, n_draft, LLAMA_NGRAM_MIN, LLAMA_NGRAM_MAX,
                 sinfo.ngram_cache_context,
-                sinfo.ngram_cache_dynamic,
+                *ngram_cache_dynamic,
                 ngram_cache_static.get());
 
         if (result.size() > 0) {
