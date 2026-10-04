@@ -41,5 +41,13 @@ int main(int argc, char ** argv){
 
     common_ngram_cache_static_save(ngram_cache, params.speculative.ngram_cache.lookup_cache_static);
 
+    // local test patch: also write a 1..4-gram cache usable as -lcd
+    if (!params.speculative.ngram_cache.lookup_cache_dynamic.empty()) {
+        common_ngram_cache ngram_cache_cd;
+        common_ngram_cache_update(ngram_cache_cd, LLAMA_NGRAM_MIN, LLAMA_NGRAM_MAX, inp, inp.size(), true);
+        fprintf(stderr, "%s: writing 1..4-gram cache to %s\n", __func__, params.speculative.ngram_cache.lookup_cache_dynamic.c_str());
+        common_ngram_cache_save(ngram_cache_cd, params.speculative.ngram_cache.lookup_cache_dynamic);
+    }
+
     return 0;
 }
